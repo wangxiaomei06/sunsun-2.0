@@ -1,0 +1,46 @@
+VisionMaster 4.4 算子 SDK 运行时依赖备份（MVDAlgorithmSDK Runtime x64）
+用途：当目标机已安装 VisionMaster 4.4 且 PATH 正常时程序直接使用 VM 运行时；
+      如缺少 MVD*.dll，可将本目录加入系统 PATH，或把本目录文件复制到 bin/ 后启动。
+文件数：41
+
+MSVCP120.dll
+MSVCP90.dll
+MSVCR100.dll
+MSVCR120.dll
+MSVCR90.dll
+MVDCNNDetectCpp.dll
+MVDCommon.dll
+MVDImageBinaryCpp.dll
+MVDImageCpp.dll
+MVDImageEnhanceCpp.dll
+MVDImageFilterCpp.dll
+MVDMediaProcess.dll
+MVDPreproMaskCpp.dll
+MVDRectangleFindCpp.dll
+MVDSDKLogC.dll
+MVDShapeCpp.dll
+MVD_Algorithm.dll
+MVD_DLAlgorithm.dll
+MVD_DLAlgorithmCPU.dll
+UpdateQuant.dll
+VCOMP140.DLL
+avutil-57.dll
+hka_dlmv_vc12_cpu.dll
+ippcc.dll
+ippcore-8.2.dll
+ippcore.dll
+ippi.dll
+libCNN_V4.1.dll
+libmmd.dll
+libmvb_x64.dll
+libsafefunc.dll
+libwinpthread-1.dll
+mvb_cnn_x64_cpu.dll
+mvb_threadpool_x64.dll
+mvbcnn_quant_cpu_x64.dll
+openvino.dll
+openvino_c.dll
+pthreadVC2.dll
+svml_dispmd.dll
+swscale-6.dll
+tbb.dll

@@ -60,22 +60,20 @@ static QString defectDisplayName(const QString &label)
     return canonicalDefectName(label);
 }
 
-// T6：扫描在线图像源目录（online/captureDir）得到按文件名排序的帧列表
-static QStringList scanOnlineCaptureFrames()
+// 扫描在线图像源目录（online/captureDir）：
+//   复用离线同一套递归规则（嵌套目录时按子文件夹顺序、仅保留图片数==每片帧数的子文件夹；
+//   平铺目录全部按文件名自然排序），返回按序可循环读取的帧列表。
+static QStringList scanOnlineCaptureFrames(int *validGroups = nullptr, int *skippedGroups = nullptr,
+                                           QStringList *skippedNames = nullptr)
 {
     const QString captureDir = appSettings()->value(QStringLiteral("online/captureDir")).toString();
     if (captureDir.isEmpty())
         return {};
-    const QDir dir(captureDir);
-    if (!dir.exists())
+    if (!QDir(captureDir).exists())
         return {};
-    QStringList frames;
-    for (const QFileInfo &fi : dir.entryInfoList(
-             {QStringLiteral("*.bmp"), QStringLiteral("*.png"),
-              QStringLiteral("*.jpg"), QStringLiteral("*.jpeg")},
-             QDir::Files, QDir::Name))
-        frames << fi.absoluteFilePath();
-    return frames;
+    const int per = qMax(1, appSettings()->value(QStringLiteral("detect/framesPerStitch"), 4).toInt());
+    return LocalImageBrowser::scanSourceFrames(captureDir, per, validGroups, skippedGroups,
+                                               skippedNames);
 }
 
 MainInterface::MainInterface(QWidget *parent)
@@ -790,6 +788,7 @@ void MainInterface::refreshImageSourceStatus()
         tip = QStringLiteral("离线模式图像源：本地图像列表（相机%1 %2 张）").arg(cam + 1).arg(n);
     } else {
         const QString dir = appSettings()->value(QStringLiteral("online/captureDir")).toString();
+        const int per = qMax(1, appSettings()->value(QStringLiteral("detect/framesPerStitch"), 4).toInt());
         if (!m_onlineImages.isEmpty()) {
             text = QStringLiteral("图像源：在线 %1 帧").arg(m_onlineImages.size());
             ok = true;
@@ -798,9 +797,16 @@ void MainInterface::refreshImageSourceStatus()
         } else {
             text = QStringLiteral("图像源：等待采集");
         }
-        tip = dir.isEmpty()
-                  ? QStringLiteral("在线图像源：未配置采集帧目录（系统配置 → 通讯 → 采集帧目录）")
-                  : QStringLiteral("在线图像源目录：%1（点 ↻ 重新扫描）").arg(QDir::toNativeSeparators(dir));
+        if (dir.isEmpty()) {
+            tip = QStringLiteral("在线图像源：未配置采集帧目录（系统配置 → 通讯 → 采集帧目录）");
+        } else {
+            tip = QStringLiteral("在线图像源目录：%1（点 ↻ 重新扫描）\n"
+                                 "循环读取：每次触发按序取 %2 帧，读完自动从头回绕；当前游标 %3/%4")
+                      .arg(QDir::toNativeSeparators(dir))
+                      .arg(per)
+                      .arg(m_onlineImages.isEmpty() ? 0 : (m_onlineCursor % m_onlineImages.size()) + 1)
+                      .arg(m_onlineImages.size());
+        }
     }
     if (!m_cameraText.isEmpty())
         tip += QStringLiteral("\n") + m_cameraText;
@@ -837,22 +843,34 @@ void MainInterface::reloadOnlineImageSource()
         return;
     }
 
-    const QStringList fresh = scanOnlineCaptureFrames();
+    int validGroups = 0, skippedGroups = 0;
+    QStringList skippedNames;
+    const QStringList fresh = scanOnlineCaptureFrames(&validGroups, &skippedGroups, &skippedNames);
     if (fresh.isEmpty()) {
         const QString dir = appSettings()->value(QStringLiteral("online/captureDir")).toString();
         appendLog(dir.isEmpty()
                       ? QStringLiteral("图像源刷新：未配置在线采集帧目录（系统配置 → 通讯 → 采集帧目录）")
-                      : QStringLiteral("图像源刷新：目录为空或不存在：%1").arg(QDir::toNativeSeparators(dir)),
+                      : QStringLiteral("图像源刷新：目录为空或无可用帧：%1").arg(QDir::toNativeSeparators(dir)),
                   QStringLiteral("警告"));
         refreshImageSourceStatus();
         return;
     }
+    const int per = qMax(1, appSettings()->value(QStringLiteral("detect/framesPerStitch"), 4).toInt());
     m_onlineImages = fresh;
+    m_onlineCursor = 0;        // 重新扫描后从第一帧开始循环
     refitOnlineCanvasIfIdle();
     refreshImageSourceStatus();
-    appendLog(QStringLiteral("图像源已重新扫描：%1 帧（%2）")
-                  .arg(fresh.size())
-                  .arg(QDir::toNativeSeparators(appSettings()->value(QStringLiteral("online/captureDir")).toString())),
+    QString detail = validGroups > 0
+                         ? QStringLiteral("%1 个子文件夹按序").arg(validGroups)
+                         : QStringLiteral("平铺目录");
+    if (skippedGroups > 0) {
+        detail += QStringLiteral("，跳过 %1 个图片数≠%2 的子文件夹（%3%4）")
+                      .arg(skippedGroups).arg(per)
+                      .arg(skippedNames.mid(0, 3).join(QStringLiteral("、")))
+                      .arg(skippedNames.size() > 3 ? QStringLiteral(" 等") : QString());
+    }
+    appendLog(QStringLiteral("在线图像源已加载：%1 帧（%2，循环读取，每次触发取 %3 帧）")
+                  .arg(fresh.size()).arg(detail).arg(per),
               QStringLiteral("信息"));
 }
 
@@ -894,6 +912,7 @@ void MainInterface::setSolutionStatus(const QString &text, bool ok)
 void MainInterface::setOnlineImages(const QStringList &paths)
 {
     m_onlineImages = paths;
+    m_onlineCursor = 0;        // 外部重新注入图像源：循环读取从头开始
     updateModeUi();
     refreshImageSourceStatus();
 }
@@ -1105,20 +1124,36 @@ void MainInterface::performDetection()
         return;
     }
 
-    // 图像源：按相机分别收集。在线模式优先用注入的采集帧（归相机1），
-    // 否则使用本地图像条中该相机已导入的图像（设计稿：不同相机单独导入）
+    // 图像源：按相机分别收集。在线模式使用采集帧目录按序循环读取（归相机1）；
+    // 离线模式使用本地图像条中各相机已导入的图像。
     const bool offline = isOffline();
-    if (!offline) {
-        // T3/T6：每次触发重扫在线图像源目录（原先只在启动时扫一次，连续触发只会重复检同一批旧图）
-        const QStringList fresh = scanOnlineCaptureFrames();
-        if (!fresh.isEmpty())
-            m_onlineImages = fresh;
-    }
     QStringList camPaths[2];
-    if (!offline && !m_onlineImages.isEmpty()) {
-        for (const QString &p : m_onlineImages) {
-            if (QFileInfo::exists(p))
-                camPaths[0] << p;
+    if (!offline) {
+        // 每次触发重扫目录（源文件有增删可即时生效）；
+        // 列表变化时重置游标，列表不变则保持游标继续按序循环。
+        const int per = qMax(1, m_detection ? m_detection->framesPerStitch() : 4);
+        const QStringList fresh = scanOnlineCaptureFrames();
+        if (!fresh.isEmpty() && fresh != m_onlineImages) {
+            const bool hadSource = !m_onlineImages.isEmpty();
+            m_onlineImages = fresh;
+            m_onlineCursor = 0;
+            const QString srcMsg = hadSource
+                                       ? QStringLiteral("在线图像源已更新：%1 帧（循环读取，每触发 %2 帧）")
+                                       : QStringLiteral("在线图像源已加载：%1 帧（循环读取，每触发 %2 帧）");
+            appendLog(srcMsg.arg(fresh.size()).arg(per), QStringLiteral("信息"));
+        }
+        if (!m_onlineImages.isEmpty()) {
+            const int total = m_onlineImages.size();
+            const int startCursor = m_onlineCursor;
+            // 按序取 per 帧；源帧数不足或到尾时自动从头回绕（循环读取）
+            for (int i = 0; i < per; ++i) {
+                camPaths[0] << m_onlineImages.at(m_onlineCursor);
+                m_onlineCursor = (m_onlineCursor + 1) % total;
+            }
+            const int endCursor = (startCursor + per - 1) % total;
+            appendLog(QStringLiteral("在线取帧：游标 %1 → %2（本次 %3 帧，源共 %4 帧，循环读取）")
+                          .arg(startCursor + 1).arg(endCursor + 1).arg(per).arg(total),
+                      QStringLiteral("信息"));
         }
     }
     if (m_browser) {
@@ -1223,10 +1258,24 @@ void MainInterface::onCameraRunFinished(int requestId, const DetectionController
     QString prevGlassId;
     QVector<HistoryRecord> historyBatch;   // 本台相机的全部序列先攒齐，一次入库（避免逐片写盘/刷新）
     historyBatch.reserve(result.pieces.size());
-    for (const DetectionController::PieceResult &piece : result.pieces) {
+
+    // 大批量（离线整目录）时只常驻「默认展示那一片」的全分辨率图，其余序列仅保留拼接图路径，
+    // 切换序列时按需从 res/拼接 的 JPG 重载 —— 否则 89 片 × 约 30MB 会常驻 2.6GB+ 内存。
+    int showPieceIdx = result.pieces.isEmpty() ? -1 : result.pieces.size() - 1;
+    for (int pi = 0; pi < result.pieces.size(); ++pi) {
+        const DetectionController::PieceResult &pp = result.pieces.at(pi);
+        if (pp.unreliable || pp.verdict != QStringLiteral("OK")) {
+            showPieceIdx = pi;
+            break;
+        }
+    }
+    for (int pi = 0; pi < result.pieces.size(); ++pi) {
+        const DetectionController::PieceResult &piece = result.pieces.at(pi);
         SeqView sv;
-        sv.image = piece.image;
-        sv.display = piece.displayImage.isNull() ? piece.image : piece.displayImage;
+        if (pi == showPieceIdx) {
+            sv.image = piece.image;
+            sv.display = piece.displayImage.isNull() ? piece.image : piece.displayImage;
+        }
         sv.stitchedPath = piece.stitchedPath;
         sv.verdict = piece.verdict;
         sv.unreliable = piece.unreliable;
@@ -1687,6 +1736,14 @@ void MainInterface::applySequence(int camera, int index)
         const SeqView &seq = view.seqs.at(idx);
         view.image        = seq.image;
         view.display      = seq.display;
+        // 大批量时非默认序列未常驻全图：切换时从拼接图落盘文件按需载入
+        if (view.image.isNull() && !seq.stitchedPath.isEmpty()) {
+            const QImage loaded(seq.stitchedPath);
+            if (!loaded.isNull()) {
+                view.image = loaded;
+                view.display = loaded;
+            }
+        }
         view.stitchedPath = seq.stitchedPath;
         view.boxes        = seq.boxes;
         view.names        = seq.names;

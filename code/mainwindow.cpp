@@ -911,16 +911,11 @@ void MainWindow::initDetection()
             QStringLiteral("算法状态：<span style='color:#0ABF3D'>●</span> 纯算子SDK · %1")
                 .arg(QFileInfo(m_detection->modelPath()).fileName()));
 
-    // 在线模式图像源：配置可指定相机采集帧落地目录，供通讯触发时取帧检测
+    // 在线模式图像源：配置可指定相机采集帧目录（支持嵌套，按子文件夹顺序循环读取），供通讯触发取帧检测
     QSettings *captureCfg = appSettings();
     const QString captureDir = captureCfg->value(QStringLiteral("online/captureDir")).toString();
-    if (!captureDir.isEmpty() && QFileInfo(captureDir).isDir()) {
-        QStringList frames;
-        for (const QFileInfo &fi : QDir(captureDir).entryInfoList(
-                 {"*.bmp", "*.png", "*.jpg", "*.jpeg"}, QDir::Files, QDir::Name))
-            frames << fi.absoluteFilePath();
-        if (!frames.isEmpty())
-            m_main->setOnlineImages(frames);
+    if (!captureDir.isEmpty() && QFileInfo(captureDir).isDir() && m_main) {
+        m_main->reloadOnlineImageSource();
     }
 }
 

@@ -1165,7 +1165,7 @@ AboutDialog::AboutDialog(QWidget *parent)
     title->setAlignment(Qt::AlignCenter);
     title->setStyleSheet(QStringLiteral("color:#222222; font-size:13px; font-weight:600;"));
 
-    auto *version = new QLabel(QStringLiteral("版本信息 V2.0.0 (build 20261229)"), body);
+    auto *version = new QLabel(QStringLiteral("版本信息 V2.1.0 (build 20261231)"), body);
     version->setAlignment(Qt::AlignCenter);
     version->setStyleSheet(QStringLiteral("color:#666666; font-size:11px;"));
 

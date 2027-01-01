@@ -38,6 +38,12 @@ public:
 
     static QStringList imageFilters();
     static bool isImageFile(const QString &path);
+    // 扫描目录得到按序帧列表（在线/离线共用规则）：
+    //   平铺目录：全部图片自然排序；嵌套目录：仅保留图片数==framesPerStitch 的子文件夹，
+    //   按「子文件夹顺序 → 子文件夹内文件名」展平；validGroups/skippedGroups/skippedNames 返回统计。
+    static QStringList scanSourceFrames(const QString &rootDir, int framesPerStitch,
+                                        int *validGroups = nullptr, int *skippedGroups = nullptr,
+                                        QStringList *skippedNames = nullptr);
 
 public slots:
     void importImages();                   // 弹窗多选导入
@@ -73,11 +79,14 @@ private:
         QPixmap thumb;
         QSize size;
         int camera = 0;   // 0=相机1，1=相机2
+        bool thumbLoaded = false;   // 缩略图/尺寸是否已异步加载（大批量导入不阻塞界面）
     };
 
     QWidget *buildToolbar(QWidget *parent);
     void appendPath(const QString &path);
     void rebuildStrip();
+    void scheduleThumbLoad();     // 预约下一批缩略图加载（事件循环空闲时执行）
+    void loadThumbBatch();        // 分批加载缩略图：每批约 24ms，避免大批量导入卡死界面
     void syncUi();
     void publishCurrent();
     void showContextMenu(const QPoint &globalPos);
@@ -105,6 +114,8 @@ private:
     int m_current = -1;
     QString m_lastDir;
     bool m_syncing = false;
+    int  m_thumbCursor = 0;       // 缩略图异步加载游标（m_entries 下标）
+    bool m_thumbScheduled = false; // 是否已预约下一批加载
     // 滑动切换手势状态
     QPoint m_pressPos;
     int m_pressRow = -1;

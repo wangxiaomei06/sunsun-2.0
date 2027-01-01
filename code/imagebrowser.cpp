@@ -8,6 +8,7 @@
 #include <QCollator>
 #include <QContextMenuEvent>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -29,6 +30,7 @@
 #include <QShortcut>
 #include <QStyledItemDelegate>
 #include <QToolButton>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -336,6 +338,105 @@ bool LocalImageBrowser::isImageFile(const QString &path)
     return imageFilters().contains(QFileInfo(path).suffix().toLower());
 }
 
+namespace {
+
+const int kMaxScanDepth = 32;   // 防御性深度上限，避免异常目录链接导致无限递归
+
+// 按文件名自然排序（img_2 在 img_10 之前）
+void naturalSortByFileName(QStringList *files, const QCollator &collator)
+{
+    std::sort(files->begin(), files->end(), [&collator](const QString &a, const QString &b) {
+        return collator.compare(QFileInfo(a).fileName(), QFileInfo(b).fileName()) < 0;
+    });
+}
+
+// 一个有图片的目录（一个样本组）
+struct ImageDirGroup
+{
+    QString   dirPath;
+    QStringList images;
+};
+
+// 递归收集目录树中「直接包含图片的目录」：
+//   顺序 = 当前目录的直接图片（自然排序）→ 子目录（按名称自然排序）再递归；
+//   这样嵌套导入时每个子文件夹的图片连续成组、组间顺序稳定。
+void collectImageDirGroups(const QDir &dir, const QCollator &collator,
+                           QVector<ImageDirGroup> *groups, int depth = 0)
+{
+    if (depth > kMaxScanDepth)
+        return;
+
+    QStringList local;
+    const QFileInfoList files = dir.entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::NoSort);
+    for (const QFileInfo &fi : files) {
+        if (LocalImageBrowser::isImageFile(fi.fileName()))
+            local << fi.absoluteFilePath();
+    }
+    naturalSortByFileName(&local, collator);
+    if (!local.isEmpty())
+        groups->append(ImageDirGroup{dir.absolutePath(), local});
+
+    QFileInfoList subDirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks,
+                                              QDir::NoSort);
+    std::sort(subDirs.begin(), subDirs.end(),
+              [&collator](const QFileInfo &a, const QFileInfo &b) {
+                  return collator.compare(a.fileName(), b.fileName()) < 0;
+              });
+    for (const QFileInfo &sd : subDirs)
+        collectImageDirGroups(QDir(sd.absoluteFilePath()), collator, groups, depth + 1);
+}
+
+} // namespace
+
+QStringList LocalImageBrowser::scanSourceFrames(const QString &rootDir, int framesPerStitch,
+                                                int *validGroups, int *skippedGroups,
+                                                QStringList *skippedNames)
+{
+    int vg = 0, sg = 0;
+    QStringList sk;
+    QStringList files;
+    const QDir root(rootDir);
+    if (!rootDir.isEmpty() && root.exists()) {
+        QCollator collator;
+        collator.setNumericMode(true);
+        collator.setCaseSensitivity(Qt::CaseInsensitive);
+
+        QVector<ImageDirGroup> groups;
+        collectImageDirGroups(root, collator, &groups);
+
+        const QString rootCanonical = QDir::cleanPath(root.absolutePath());
+        bool nested = false;
+        for (const ImageDirGroup &g : groups) {
+            if (QDir::cleanPath(g.dirPath).compare(rootCanonical, Qt::CaseInsensitive) != 0) {
+                nested = true;
+                break;
+            }
+        }
+
+        if (!nested) {
+            if (!groups.isEmpty())
+                files = groups.first().images;
+        } else {
+            const int per = qMax(1, framesPerStitch);
+            for (const ImageDirGroup &g : groups) {
+                if (g.images.size() == per) {
+                    files += g.images;
+                    ++vg;
+                } else {
+                    ++sg;
+                    const QString rel = root.relativeFilePath(g.dirPath);
+                    sk << QStringLiteral("%1(%2张)").arg(rel.isEmpty() ? QStringLiteral(".") : rel)
+                              .arg(g.images.size());
+                }
+            }
+        }
+    }
+    if (validGroups) *validGroups = vg;
+    if (skippedGroups) *skippedGroups = sg;
+    if (skippedNames) *skippedNames = sk;
+    return files;
+}
+
 QVector<int> LocalImageBrowser::visibleEntries(int camera) const
 {
     QVector<int> out;
@@ -394,8 +495,7 @@ void LocalImageBrowser::appendPath(const QString &path)
 
     const QString canonical = info.canonicalFilePath();
     // 去重：同一相机下同一个文件（完整路径）不重复添加；
-    // 嵌套数据集里不同子文件夹常有同名帧（如 Camera1 同名不同编号目录），必须都保留，
-    // 所以不再按文件名去重（否则递归导入多个子文件夹会漏帧、分组错位）。
+    // 嵌套数据集里不同子文件夹常有同名帧（如 Camera1 同名不同编号目录），必须都保留。
     for (const Entry &entry : m_entries) {
         if (entry.camera != m_camera)
             continue;
@@ -403,76 +503,14 @@ void LocalImageBrowser::appendPath(const QString &path)
             return;
     }
 
-    QImageReader reader(canonical);
-    reader.setAutoTransform(true);
-    if (!reader.canRead())
-        return;
-
-    QSize source = reader.size();
-    if (source.isValid() && source.width() > 0 && source.height() > 0)
-        reader.setScaledSize(source.scaled(kThumbSize, Qt::KeepAspectRatio));
-
-    const QImage thumb = reader.read();
-    if (thumb.isNull())
-        return;
-
+    // 大批量导入优化：这里只登记条目，不在 addPaths 主线程循环里解码整图缩略图；
+    // 缩略图/尺寸由 loadThumbBatch() 在事件循环里分小批加载，界面不冻结。
     Entry entry;
     entry.path = canonical;
-    entry.thumb = QPixmap::fromImage(thumb);
-    entry.size = source.isValid() ? source : thumb.size();
-    entry.camera = m_camera;      // 归入当前相机
+    entry.camera = m_camera;
+    entry.thumbLoaded = false;
     m_entries.append(entry);
 }
-
-namespace {
-
-const int kMaxScanDepth = 32;   // 防御性深度上限，避免异常目录链接导致无限递归
-
-// 按文件名自然排序（img_2 在 img_10 之前）
-void naturalSortByFileName(QStringList *files, const QCollator &collator)
-{
-    std::sort(files->begin(), files->end(), [&collator](const QString &a, const QString &b) {
-        return collator.compare(QFileInfo(a).fileName(), QFileInfo(b).fileName()) < 0;
-    });
-}
-
-// 一个有图片的目录（一个样本组）
-struct ImageDirGroup
-{
-    QString   dirPath;
-    QStringList images;
-};
-
-// 递归收集目录树中「直接包含图片的目录」：
-//   顺序 = 当前目录的直接图片（自然排序）→ 子目录（按名称自然排序）再递归；
-//   这样嵌套导入时每个子文件夹的图片连续成组、组间顺序稳定。
-void collectImageDirGroups(const QDir &dir, const QCollator &collator,
-                           QVector<ImageDirGroup> *groups, int depth = 0)
-{
-    if (depth > kMaxScanDepth)
-        return;
-
-    QStringList local;
-    const QFileInfoList files = dir.entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::NoSort);
-    for (const QFileInfo &fi : files) {
-        if (LocalImageBrowser::isImageFile(fi.fileName()))
-            local << fi.absoluteFilePath();
-    }
-    naturalSortByFileName(&local, collator);
-    if (!local.isEmpty())
-        groups->append(ImageDirGroup{dir.absolutePath(), local});
-
-    QFileInfoList subDirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks,
-                                              QDir::NoSort);
-    std::sort(subDirs.begin(), subDirs.end(),
-              [&collator](const QFileInfo &a, const QFileInfo &b) {
-                  return collator.compare(a.fileName(), b.fileName()) < 0;
-              });
-    for (const QFileInfo &sd : subDirs)
-        collectImageDirGroups(QDir(sd.absoluteFilePath()), collator, groups, depth + 1);
-}
-
-} // namespace
 
 void LocalImageBrowser::addPaths(const QStringList &paths)
 {
@@ -562,11 +600,14 @@ void LocalImageBrowser::addPaths(const QStringList &paths)
     }
 
     m_lastDir = importRoot.isEmpty() ? QFileInfo(files.first()).absolutePath() : importRoot;
+    if (m_thumbCursor >= before)
+        m_thumbCursor = before;      // 从新增条目开始分批补缩略图
     rebuildStrip();
     if (m_current < 0 && !isEmpty())
         setCurrentIndex(m_visible.first());
     else
         syncUi();
+    scheduleThumbLoad();
 
     if (nestedKeptDirs > 0) {
         QString msg = QStringLiteral("已导入 %1 张图像到相机%2：按序读取 %3 个子文件夹")
@@ -765,6 +806,8 @@ void LocalImageBrowser::removeCurrent()
     const int row = rowOf(m_current);
     const QString name = QFileInfo(m_entries.at(m_current).path).fileName();
     m_entries.removeAt(m_current);
+    if (m_thumbCursor > m_current)
+        --m_thumbCursor;
     m_current = -1;
     rebuildStrip();
 
@@ -791,6 +834,7 @@ void LocalImageBrowser::clearAll()
         return;
 
     m_entries.clear();
+    m_thumbCursor = 0;
     m_current = -1;
     rebuildStrip();
     syncUi();
@@ -799,6 +843,77 @@ void LocalImageBrowser::clearAll()
 }
 
 // ---------------------------------------------------------------- 视图同步
+
+void LocalImageBrowser::scheduleThumbLoad()
+{
+    if (m_thumbScheduled)
+        return;
+    m_thumbScheduled = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_thumbScheduled = false;
+        loadThumbBatch();
+    });
+}
+
+// 异步分批加载缩略图：每批控制在 ~24ms 内（至少 1 张），避免 356 张大图同步解码卡住界面。
+// 缩略图只影响缩略图条显示；检测用的路径在 addPaths 时已全部登记。
+void LocalImageBrowser::loadThumbBatch()
+{
+    if (m_entries.isEmpty()) {
+        m_thumbCursor = 0;
+        return;
+    }
+    if (m_thumbCursor < 0 || m_thumbCursor >= m_entries.size())
+        m_thumbCursor = 0;
+
+    QElapsedTimer budget;
+    budget.start();
+    int i = m_thumbCursor;
+    bool loadedAny = false;
+    for (; i < m_entries.size(); ++i) {
+        Entry &entry = m_entries[i];
+        if (entry.thumbLoaded)
+            continue;
+
+        QImageReader reader(entry.path);
+        reader.setAutoTransform(true);
+        const QSize source = reader.size();
+        if (source.isValid() && source.width() > 0 && source.height() > 0)
+            reader.setScaledSize(source.scaled(kThumbSize, Qt::KeepAspectRatio));
+        const QImage thumb = reader.read();
+        entry.thumb = thumb.isNull() ? QPixmap() : QPixmap::fromImage(thumb);
+        entry.size = source.isValid() ? source : thumb.size();
+        entry.thumbLoaded = true;
+        loadedAny = true;
+
+        // 只更新当前相机可见的条目（其它相机的缩略图等切页签 rebuildStrip 时取）
+        const int row = m_visible.indexOf(i);
+        if (row >= 0) {
+            if (QListWidgetItem *item = m_strip->item(row)) {
+                item->setData(Qt::DecorationRole, entry.thumb);
+                if (!entry.size.isEmpty()) {
+                    item->setToolTip(QStringLiteral("%1\n%2 × %3 px\n相机%4 · 第 %5 / %6 张")
+                                         .arg(QFileInfo(entry.path).fileName())
+                                         .arg(entry.size.width())
+                                         .arg(entry.size.height())
+                                         .arg(entry.camera + 1)
+                                         .arg(row + 1)
+                                         .arg(m_visible.size()));
+                }
+            }
+        }
+        ++i;
+        if (budget.elapsed() >= 24)
+            break;
+    }
+    m_thumbCursor = i;
+    if (i < m_entries.size()) {
+        scheduleThumbLoad();
+    } else {
+        m_thumbCursor = 0;   // 本轮全部加载完；下次新增会从 before 重置
+        Q_UNUSED(loadedAny)
+    }
+}
 
 void LocalImageBrowser::rebuildStrip()
 {
@@ -811,13 +926,19 @@ void LocalImageBrowser::rebuildStrip()
         auto *item = new QListWidgetItem(m_strip);
         item->setData(Qt::DecorationRole, entry.thumb);
         item->setSizeHint(kStripItemSize);
-        item->setToolTip(QStringLiteral("%1\n%2 × %3 px\n相机%4 · 第 %5 / %6 张")
-                             .arg(QFileInfo(entry.path).fileName())
-                             .arg(entry.size.width())
-                             .arg(entry.size.height())
-                             .arg(entry.camera + 1)
-                             .arg(row + 1)
-                             .arg(m_visible.size()));
+        item->setToolTip(entry.thumbLoaded
+                             ? QStringLiteral("%1\n%2 × %3 px\n相机%4 · 第 %5 / %6 张")
+                                   .arg(QFileInfo(entry.path).fileName())
+                                   .arg(entry.size.width())
+                                   .arg(entry.size.height())
+                                   .arg(entry.camera + 1)
+                                   .arg(row + 1)
+                                   .arg(m_visible.size())
+                             : QStringLiteral("%1\n缩略图加载中…\n相机%2 · 第 %3 / %4 张")
+                                   .arg(QFileInfo(entry.path).fileName())
+                                   .arg(entry.camera + 1)
+                                   .arg(row + 1)
+                                   .arg(m_visible.size()));
     }
     const int row = rowOf(m_current);
     if (row >= 0 && row < m_strip->count())

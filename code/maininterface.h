@@ -158,7 +158,8 @@ private:
     LightCombo *m_modeCombo = nullptr;
     CameraTabBar *m_cameraTabs = nullptr;   // 相机1/相机2 自绘页签（widgets.h）
     CameraView m_camViews[2];     // 相机1/相机2 的检测结果（最多两台）
-    QStringList m_onlineImages;   // 在线模式图像源（相机采集帧落地路径）
+    QStringList m_onlineImages;   // 在线模式图像源（按序排列的全部可用帧）
+    int m_onlineCursor = 0;       // 在线循环读取游标：下一次触发取帧的起始下标（到末尾回绕）
     // 图像源标记与重连按钮：仅保留 UI 布局占位（图像源模块已移除，逻辑待接入）
     QLabel *m_vmBadge = nullptr;
     QToolButton *m_vmReloadButton = nullptr;

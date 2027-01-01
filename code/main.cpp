@@ -482,6 +482,7 @@ int main(int argc, char *argv[])
     QString shotsDir;
     QString imagesDir;   // 开发辅助：--images=<目录> 预载本地图像，便于演示/截图
     QString probeDir;    // 开发辅助：--probe=<目录> 只导相机1并跑一次检测，结果写 probe.log
+    QString offlineProbeDir;   // 开发辅助：--offline-probe=<目录> 切离线模式导入（支持嵌套）并跑一次检测
     bool autoDetect = false;  // --detect：导入图像后自动执行一次检测
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -489,16 +490,24 @@ int main(int argc, char *argv[])
             shotsDir = arg.mid(8);
         else if (arg.startsWith(QStringLiteral("--images=")))
             imagesDir = arg.mid(9);
+        else if (arg.startsWith(QStringLiteral("--offline-probe=")))
+            offlineProbeDir = arg.mid(16);
         else if (arg.startsWith(QStringLiteral("--probe=")))
             probeDir = arg.mid(8);
         else if (arg == QStringLiteral("--detect"))
             autoDetect = true;
     }
 
-    if (!probeDir.isEmpty()) {
+    if (!probeDir.isEmpty() || !offlineProbeDir.isEmpty()) {
         // 无人值守自测：只走相机1（避免自检把同一批帧重复导入两台相机），
         // 跑完整流程检测后把日志与结果落盘，便于核对「流程 + 模型」是否真的检出缺陷。
-        window.addLocalImages({probeDir});
+        // --offline-probe=<目录>：切到离线模式后导入本地文件夹（支持嵌套按序读取）再检测。
+        const bool offlineProbe = !offlineProbeDir.isEmpty();
+        const QString activeProbeDir = offlineProbe ? offlineProbeDir : probeDir;
+        if (offlineProbe) {
+            if (auto *mode = window.findChild<QComboBox *>(QStringLiteral("modeCombo")))
+                mode->setCurrentIndex(1);
+        }
         auto *mi = window.findChild<MainInterface *>();
         auto *logs = new QStringList;
         if (mi && mi->detectionController()) {
@@ -508,20 +517,31 @@ int main(int argc, char *argv[])
                                                   .arg(level).arg(text));
                              });
         }
+        // 记录导入（addPaths 同步登记路径 + 列表重建）耗时；缩略图已改异步分批，不阻塞检测
+        QElapsedTimer importTimer;
+        importTimer.start();
+        window.addLocalImages({activeProbeDir});
+        const qint64 importMs = importTimer.elapsed();
         const QString out = QCoreApplication::applicationDirPath()
-            + QStringLiteral("/probe.log");
-        QTimer::singleShot(900, &window, [mi, logs, out, probeDir]() {
+            + (offlineProbe ? QStringLiteral("/offline_probe.log")
+                            : QStringLiteral("/probe.log"));
+        QTimer::singleShot(900, &window, [mi, logs, out, activeProbeDir, offlineProbe, importMs]() {
             // 检测已改到后台线程执行：这里等 detectionFinished 再落盘，
             // 否则会在结果回来之前就退出（另有超时兜底，避免永远等下去）
             auto *state = new bool(false);
-            auto writeOut = [mi, logs, out, probeDir, state]() {
+            auto writeOut = [mi, logs, out, activeProbeDir, offlineProbe, importMs, state]() {
                 if (*state)
                     return;
                 *state = true;
                 QStringList body;
-                body << QStringLiteral("probe_dir=%1").arg(probeDir);
+                body << QStringLiteral("probe_dir=%1").arg(activeProbeDir);
+                body << QStringLiteral("mode=%1").arg(offlineProbe ? QStringLiteral("offline")
+                                                                   : QStringLiteral("online"));
+                body << QStringLiteral("import_ms=%1").arg(importMs);
                 body << logs->join(QLatin1Char('\n'));
-                if (mi)
+                // 离线大批量自测：逐序列 applySequence() 会为 89 条序列逐张从磁盘重载拼接图
+                // （自测输出需要），会把主线程占用十几秒；生产流程没有这段，离线全量自测跳过。
+                if (mi && !offlineProbe)
                     body << mi->sequenceSelfTest();
                 QFile f(out);
                 if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -535,7 +555,7 @@ int main(int argc, char *argv[])
             }
             QObject::connect(mi, &MainInterface::detectionFinished, mi, writeOut,
                              Qt::QueuedConnection);
-            QTimer::singleShot(600000, mi, writeOut);   // 10 分钟兜底
+            QTimer::singleShot(1800000, mi, writeOut);  // 30 分钟兜底（离线大批量检测较久）
             mi->performDetection();
         });
         shutdownAndExit(window, app.exec());

@@ -1,9 +1,10 @@
-# sunSun 2.0 源码说明（纯算子 SDK，无 .sol）
+# sunSun V2.1 源码说明
 
-Qt 6.9.3 / MSVC 2022 x64 Release；界面与 V1.6 相同，检测引擎替换为海康 `MVDAlgorithmSDK` 算子 SDK 直接调用。
+C++17 / Qt 6.9.3（MSVC 2022 x64 Release）/ VisionMaster 4.4 算子 SDK（`MVDAlgorithmSDK`，GPU）。
+检测引擎在代码中直接创建并驱动算子，不读取 `.sol` 方案文件。
 
-- 运行包：`../bin/sunSun.exe`；构建产物：`release/sunSun.exe`（构建后可覆盖到 `bin/`）
-- 依赖：VisionMaster 4.4 已安装（`MVDAlgorithmSDK/Includes`、`Libraries/x64/{Algorithms,Common}`、运行时在系统 PATH）；默认 `VM_ROOT=D:/visionmaster/VisionMaster4.4.0`
+- 运行包：`../bin/sunSun.exe`；构建产物：`release/sunSun.exe`（构建后复制到 `../bin/`）
+- SDK 依赖：VisionMaster 4.4 已安装（`MVDAlgorithmSDK/Includes`、`MVDAlgorithmSDK/Libraries/x64/{Algorithms,Common}`，运行时目录在系统 PATH）；默认 `VM_ROOT = D:/visionmaster/VisionMaster4.4.0`
 
 ## 构建
 
@@ -12,91 +13,99 @@ qmake sunSun.pro -spec win32-msvc "CONFIG+=release"
 nmake /f Makefile.Release
 ```
 
-`.pro` 调整：
-- 移除 Platform SDK（`iMVS-6000PlatformSDK`）与 `vmsolutionengine.cpp/.h`
-- 新增 `mvdalgoengine.cpp/.h`
-- 链接算子 SDK：`MVDCNNDetectCpp` `MVDImageFilterCpp` `MVDImageBinaryCpp` `MVDRectangleFindCpp` `MVDImageCpp` `MVDShapeCpp`
-- 资源/图标规则同 V1.6（`uiassets.qrc` 改动需手动重跑 `rcc`）
+- 链接算子库：`MVDCNNDetectCpp`、`MVDImageEnhanceCpp`、`MVDImageFilterCpp`、`MVDImageBinaryCpp`、`MVDRectangleFindCpp`、`MVDImageCpp`、`MVDShapeCpp`。
+- 资源改动后重跑 `rcc`（`uiassets.qrc` 已登记 `ui_res/` 下切图与图标）。
+- 源码 UTF-8；`.pro` 中 `msvc: QMAKE_CXXFLAGS += /utf-8`。
+- MVD 头文件为 GBK 编码，包含处使用 `#pragma warning(disable:4828)`。
 
-## 2.0 改动文件
+## 源文件结构
 
-| 文件 | 说明 |
+| 文件 | 职责 |
 |---|---|
-| `mvdalgoengine.h/.cpp`（新增） | 纯算子 SDK 引擎：创建 图像滤波/图像二值化/矩形检测/DL目标检测(GPU) 四个算子；内存直送图像；`LoadModelData` 加载暂定 V6 `_Nvidia.bin`；`MinScore`/`MaxObjNum=1000`；视觉参数读写；`detect()` 一次跑完 滤波→二值化→矩形检测→DL目标检测 |
-| `detectioncontroller.h/.cpp` | 引擎类型换成 `MvdAlgoEngine`；`loadSolution` 不再读 .sol（仅初始化+加载模型）；`runOnce` 删除三级取数降级与临时 BMP 往返，改单次 `detect()` |
-| `mainwindow.cpp` | 去掉 `001.sol`/`vm/solutionPath` 解析，状态栏显示「算法状态：纯算子SDK · 模型文件名」 |
-| `sunSun.pro` | 改为链接 MVDAlgorithmSDK，源文件列表更新 |
-| `../bin/SunSun.ini` | 移除 `[vm]` 段，其余配置键不变 |
+| `main.cpp` | 程序入口、参数解析、启动清理、命令行自测入口（`--images/--detect/--probe/--offline-probe/--shots/--exit-after`） |
+| `mainwindow.h/.cpp` | 无边框主窗口、顶部导航、页面切换、通讯触发调度、启动清理 |
+| `maininterface.h/.cpp` | 主界面：在线/离线模式、相机1/2 分路、导入与扫描、拼接画布、缺陷列表/小图、结果展示、历史入库、结果落盘触发 |
+| `imagebrowser.h/.cpp` | 本地图像浏览：目录递归扫描（`scanSourceFrames` / `collectImageDirGroups`）、自然排序、异步缩略图、缩略图条 |
+| `historypage.h/.cpp`、`historystore.h/.cpp` | 历史查询页面与 `res/history/history.json` 存储、CSV 导出（含缺陷明细） |
+| `systemconfigdialog.h/.cpp` | 系统配置五页（系统 / 存图 / 日志 / 方案 / 通讯）读写 `SunSun.ini` |
+| `dialogs.h/.cpp`、`dialogframe.h/.cpp` | 生产走势、关于、登录/切换用户、修改密码、用户配置、提示与确认弹窗 |
+| `widgets.h/.cpp` | 自绘控件：相机页签、拼接画布、缺陷小图、胶囊滑动条、日志面板、生产走势图等 |
+| `theme.h` | 全局样式表（深色主界面 / 浅色弹窗 / 控件样式） |
+| `mvdalgoengine.h/.cpp` | **纯算子 SDK 引擎**：创建并驱动图像增强、图像滤波、图像二值化、矩形检测、DL 目标检测（GPU） |
+| `detectioncontroller.h/.cpp` | 检测控制：分批、拼接、旋转、调用引擎、后处理、逐帧归属、OK/NG 判定、结果落盘、异步线程执行 |
+| `defectpostprocess.h`、`defectnames.h` | 缺陷优先级、同位置去重、类别名归一 |
+| `stitcher.h/.cpp` | 多帧纵向拼接 |
+| `commchannel.h/.cpp` | TCP 通讯（服务端 / 客户端）、触发指令识别与回包 |
+| `userstore.h/.cpp` | 用户账户与权限（ALL / Engineer / Operator） |
+| `appconfig.h`、`appsettings.h`、`vmtypes.h` | 配置键封装、检测数据结构 |
+| `ui_res/`、`uiassets.qrc`、`app.ico` | 界面切图与图标资源 |
 
-## 流程（与 001.sol 内启用模块及连线一致）
+## 算子流程（`mvdalgoengine.cpp::detect()`）
 
 ```
-QImage(横向拼接大图, Gray8)
-  └─ IMvdImage.InitImage(MONO8) + 逐行拷贝                 （图像源1，原图）
-      ├─ IImageEnhanceTool.Run()     BrightAdjust(4) / Sharpen3 / Contrast100 / Gamma10 / Gain8 / Offset8
-      ├─ IImageFilterTool.Run()      Gaussian / Kernel 3x3 / GaussKernelSize=9 / Edeg*=0
-      ├─ IImageBinaryTool.Run()      OTSU / Low=200 / High=255 / CompareType / NonROI=Src
-      ├─ IRectangleFindTool.Run()    EdgeType8 / 极性 2-1-2-1 / EdgeStrength5 / Kernel5 / Caliper30 / 拟合参数 → rect
-      └─ ICNNDetectTool.Run()        输入=图像源原图；SetROI(矩形框 cx,cy,w,h,angle)；
-                                     MinScore0.3 / MaxObjNum1000 / MaxOverlap0.3 / OrderType3 → detections
+QImage（横向拼接大图，Gray8）
+  └─ IMvdImage::InitImage(MONO8) + 逐行拷贝                    图像源（原图）
+      ├─ IImageEnhanceTool    BrightAdjust / Gamma10 / Gain8 / Offset8 / Contrast100 / Sharpen3
+      ├─ IImageFilterTool     高斯 / Kernel 3×3 / GaussKernelSize 9
+      ├─ IImageBinaryTool     OTSU / Low 200 / High 255 / CompareType / NonROIPrcType 1
+      ├─ IRectangleFindTool   EdgeType 8 / 极性 2-1-2-1 / EdgeStrength 5 / KernelSize 5 / Caliper 30
+      └─ ICNNDetectTool       输入 = 图像源原图；SetROI = 矩形框（中心/宽高/角度）
+                              MinScore 0.30 / MaxObjNum 1000 / MaxOverlap 0.50 / OrderType 3
 ```
 
-- 前 4 步只为得到矩形框（ROI）；DL 仅检测原图中该矩形框框选区域（对应 sol：`1.InImage←2.Image`、`1.roi*←6.Rect*`）。
-- 矩形检测 status=0（未检出矩形）时 DL 回落整图 ROI 并记警告日志。
+- 前 4 步仅用于得到矩形框 ROI；DL 输出框坐标为原图像素坐标。
+- 矩形结果仅在 `rectStatus != 0` 时有效；无有效矩形时 `SetROI(nullptr)` 回落整图并在日志给出提示。
+- 模型文件通过 `LoadModelData(void*)` 加载（`QByteArray::data()` 非 const）；`applyModelPath()` 支持运行时切换。
+- 视觉参数（系统配置 → 方案）：`edgeThreshold` → `EdgeStrength`；`filterSize` → 滤波 `KernelWidth/Height`；`thresholdMode` → 二值化 `BinaryType`；`polarity` → `CompareType`（由白到黑 = LessEq(1)，由黑到白 = GreaterEq(0)）；`lowThreshold` → `LowThreshold`。
 
-## 已知差异
+## 检测与后处理（`detectioncontroller.cpp`）
 
-- 算子 SDK `ICNNDetectTool` 默认 `MaxObjNum=1`、`MaxOverlap=0.5`；已按 001.sol 显式设 `MaxObjNum=1000`、`MaxOverlap=0.3`。T1 去重仍在（同位置按优先级保留最高）。
-- 算子 `ImageBinary` 极性通过 `CompareType` 写入（v1 口径：由白到黑→LessEq(1)，由黑到白→GreaterEq(0)），见 ../README.md 第九节。
-- 拼接（`stitcher.cpp`）与 90° 旋转（`QTransform`）仍在应用层，未迁入 SDK。
+1. **分批**：按 `detect/framesPerStitch`（默认 4）把帧列表分成若干片；不能整除时均衡分配（如 5 帧 → 3 + 2）；`stitchEnabled=false` 或仅 1 帧时按单片处理。
+2. **拼接与旋转**：`stitchFrames()` 拼接并记录每帧的纵向区间（`FrameMeta`）；统一高度后左旋 90° 得到横向大图，送检、展示、小图、落盘、历史均使用该横向图。
+3. **引擎调用**：`m_engine->detect(modelImage, &frame, &why)` 一次跑完整链；每片独立判断结果是否可信，失败时判 NG 并归档 `res/NG/检测异常/`。
+4. **后处理**：`mergeDefectsByPriority()` 在引擎返回前按 破片 > 焊带缺失 > 焊带滑移 > 焊带偏移 合并重叠框（IoU ≥ 0.30 或包含 ≥ 0.60；同类保留高置信度）。
+5. **逐帧归属**：`assignFrameInfo()` 将横向框逆变换回原始帧坐标，写入 `frameIndex / frameName / frameBox`。
+6. **判定与落盘**：无缺陷框且结果可信 → OK，否则 NG；按 `res/OK/<名>_OK.bmp`、`res/NG/<类别>/<名>_<类别>.bmp` 保存原图，按配置保存渲染图、拼接图；`appendBatch()` 写入历史库。
+7. **并发模型**：`runAsync()` 在线程池中执行，`runFinished` 排队回主线程刷新界面；在线/离线扫描、序列切换、停止检测、批量导入均围绕该模型实现。
 
-## 2.1 优化（T1–T4）
+## 关键配置（`bin/SunSun.ini`）
 
-- `defectpostprocess.h`（新增）：`defectPriority()`、`defectBoxesOverlap()`、`mergeDefectsByPriority()`、`sortedUniqueDefectClasses()`；`mvdalgoengine.cpp` 的 `detect()` 在返回前按 破片>焊带缺失>焊带滑移>焊带偏移 合并重叠框。
-- `detectioncontroller.cpp`：新增 `assignFrameInfo()` 把横向拼接图框逆变换到原始帧（左旋/右旋/不旋转三种）；`stitchFrames()` 回传 `FrameMeta` 布局；落盘按 `输入图像名_缺陷名称.bmp` 命名（`PieceResult::inputName`）。
-- `vmtypes.h`：`DetectionBox` 增加 `frameIndex/frameName/frameBox`。
-- `historystore.*`：`HistoryDefect` 增加 `score/frame/frameName/frameBox`，JSON 键 `frame/frameName/fx/fy/fw/fh`，CSV 缺陷明细尾部追加 6 列。
-- `maininterface.*`：`SeqView` 增加置信度/帧字段并入库；`performDetection()` 每次触发重扫在线图像源；`finishDetection()` 生成通讯回包 `m_lastCommReply`。
-- `mainwindow.*`：通讯触发改为等 `detectionFinished` 后回包；忙/只读直接回 `ERROR,...`。
+- `[detect] modelPath / minScore / framesPerStitch / stitchEnabled / rotate90 / rotateLeft`
+- `[save] resRoot / okOrigin / okRender / ngOrigin / ngRender / originQuality / renderQuality / *Dir`
+- `[online] captureDir`
+- `[comm] mode / port / host / triggerCommand / localOnly`
+- `[clean] enabled / okDays / ngDays / okRenderDays / ngRenderDays / diskFreeGb`
+- `[log] info / error / debug / warn / dir / keepDays / diskFreeGb`
+- `[vision] edgeThreshold / filterSize / thresholdMode / polarity / lowThreshold`
+- `[users] accounts / current`，`[ui] title / startMaximized`，`[startup] autoStart`，`[paths] csvDir`
 
-## 2.1 优化（T1–T4）
+## 界面实现约定
 
-- `defectpostprocess.h`（新增）：`defectPriority()`、`defectBoxesOverlap()`、`mergeDefectsByPriority()`、`sortedUniqueDefectClasses()`；`mvdalgoengine.cpp` 的 `detect()` 在返回前按 破片>焊带缺失>焊带滑移>焊带偏移 合并重叠框。
-- `detectioncontroller.cpp`：新增 `assignFrameInfo()` 把横向拼接图框逆变换到原始帧（左旋/右旋/不旋转三种）；`stitchFrames()` 回传 `FrameMeta` 布局；落盘按 `输入图像名_缺陷名称.bmp` 命名（`PieceResult::inputName`）。
-- `vmtypes.h`：`DetectionBox` 增加 `frameIndex/frameName/frameBox`。
-- `historystore.*`：`HistoryDefect` 增加 `score/frame/frameName/frameBox`，JSON 键 `frame/frameName/fx/fy/fw/fh`，CSV 缺陷明细尾部追加 6 列。
-- `maininterface.*`：`SeqView` 增加置信度/帧字段并入库；`performDetection()` 每次触发重扫在线图像源；`finishDetection()` 生成通讯回包 `m_lastCommReply`。
-- `mainwindow.*`：通讯触发改为等 `detectionFinished` 后回包；忙/只读直接回 `ERROR,...`。
+- 纯代码布局（无 `.ui` 文件），样式集中在 `theme.h`；主界面与历史查询页共用相机页签、画布、缺陷小图等控件。
+- 自绘控件：`CameraTabBar`（相机1/2 页签）、`CanvasWidget`（拼接大图缩放/平移/缺陷框叠加）、`DefectCellStrip`（缺陷小图）、`PillScrollBar`（胶囊滑动条）、`LightCombo`（下拉框）、`LogPanel`（日志栏）、`TrendChart`（生产走势）。
+- 窗口无边框，最小化/最大化/关闭按钮与拖动、四边缩放由 `mainwindow.cpp` 处理。
 
-## 2.2 优化（T6 / T7 评估 / T4 清理）
+## 数据与结果
 
-- `maininterface.h/.cpp`：`scanOnlineCaptureFrames()` 统一定位在线图像源；`m_vmReloadButton` 接通 `reloadOnlineImageSource()`；`refreshImageSourceStatus()` 统一渲染「图像源」徽标（在线帧数/本地张数/算法未就绪/等待采集）；`setCameraStatus/setSolutionStatus` 改为只记录状态；`refitOnlineCanvasIfIdle()`。
-- `systemconfigdialog.cpp`：采集帧目录标签「图像源目录」；方案页提示改「检测算子」口径。
-- `mainwindow.cpp`：`runStartupCleanup()` 增加 `res/拼接` 按 `max(okDays,ngDays)` 清理并纳入磁盘不足清单；`commSettingsChanged` 后调用 `reloadOnlineImageSource()`。
-- T7 评估（不改代码）：`ImageStitchCpp` 需标定 Pattern（0x80100004）；`ImageAffineTransformCpp` 无旋转；平台 `GetGeometricTransformToolInstance` 脱离方案挂起 → 拼接/旋转保留 `stitcher.cpp` + `QTransform`。
+- 结果图：`res/OK/<输入图像名>_OK.bmp`、`res/NG/<缺陷类别>/<输入图像名>_<缺陷类别>.bmp`、`res/NG/检测异常/…_检测异常.bmp`
+- 内部结果：`res/拼接/<时间戳>_s<n>_stitched.jpg`、`res/OK|NG/渲染/*.jpg`
+- 历史库：`res/history/history.json`（键：`seq / glassId / time / verdict / defectCount / elapsedMs / trigger / unreliable / issue / defects[]`；缺陷含 `name / camera / box / px / py / pw / ph / score / frame / frameName / fx / fy / fw / fh`）
+- 日志：`res/log/sunSun_YYYYMMDD.log`
 
-## 2026-12-27 修正（流程顺序 + DL ROI）
+## 调试与自测入口
 
-- `mvdalgoengine.cpp::detect()`：阶段顺序改为 `图像增强 → 图像滤波 → 图像二值化 → 矩形检测`（与 001.sol 的 `VmServer.xml` 连线一致）。
-- 矩形结果仅在 `GetStatus()!=0` 时记为有效（`hasRect`）；DL 用 `CreateRectangleInstance(rect中心/宽高)` + `SetAngle` 构造 `IMvdRectangleF` 作为 `SetROI`，Run 结束/异常均释放；无有效矩形时 `SetROI(nullptr)` 整图并记警告。
-- `mvdalgoengine.h` 顶部流程注释与 `moduleSummary()`/启动日志同步更新。
+| 命令 | 用途 |
+|---|---|
+| `sunSun.exe --images=<目录> --detect --exit-after` | 预载本地图像并检测一次后退出 |
+| `sunSun.exe --probe=<目录>` | 单相机定向检测，输出 `bin/probe.log` |
+| `sunSun.exe --offline-probe=<目录>` | 离线模式整目录导入并检测，输出 `bin/offline_probe.log`（含 `import_ms`） |
+| `sunSun.exe --shots=<目录> --exit-after` | 自动截取各界面 PNG 并输出 `_selftest.log` |
 
-## 2026-12-27 离线导入嵌套文件夹（按序读取）
+日志级别：`0` 信息、`1` 警告、`2` 错误。
 
-- `imagebrowser.cpp`：新增 `collectImageDirGroups()` 递归扫描目录树（文件按 `QCollator` 自然排序，子目录按名称自然排序后递归）；`addPaths()` 对嵌套目录按子文件夹顺序展平，每个子文件夹按 `detect/framesPerStitch` 校验张数（默认 4），不等于的跳过并提示；平铺目录保持旧行为。
-- `appendPath()`：去重改为同相机按 canonical 路径；去掉跨目录同名文件去重（嵌套数据集不同子文件夹存在同名帧，必须保留）。
-- `m_lastDir` 记录所选根目录。
+## 扩展指引
 
-## 2026-12-27 模型切换为暂定 V6
-
-- `detectioncontroller.cpp` `loadSolutionImpl`：configured `detect/modelPath` 有效则用；否则优先 `data/1/Detect_1_2_202612271444533_V6_Nvidia.bin`，再兜底 `data/1/*_Nvidia.bin`。
-- `bin/data/1/` 换为 V6 `Detect_1_2_202612271444533_V6_Nvidia.bin`；`SunSun.ini` `detect/modelPath` 同步；`systemconfigdialog.cpp` 提示文案同步。
-- 按《最终模型 V6 说明》部署参数：`MaxOverlap`（NMS IoU）由 sol 时期的 0.3 改为 0.50；`MinScore` 保持 0.30。
-
-## 2026-12-29 相机页签 UI 修正
-
-- `theme.h`：`#cameraTabs` 去掉容器底色/边框/圆角（改透明无边框），避免压缩 QTabBar 内容区导致切图裁切与双边框；切图资源 `ui_res/tab_cam*.png` 不变。
-
-## 2026-12-29 相机页签 UI 修正
-
-- `theme.h`：`#cameraTabs` 去掉容器底色/边框/圆角（改透明无边框），避免压缩 QTabBar 内容区导致切图裁切与双边框；切图资源 `ui_res/tab_cam*.png` 不变。
+- **更换模型**：将新的 `*_Nvidia.bin` 放入 `bin/data/1/`，在 `SunSun.ini` 的 `detect/modelPath` 指向该文件，或运行时在“系统配置 → 方案 → 模型文件”选择，点“确定”即时生效。
+- **调整算子参数**：默认值位于 `MvdAlgoEngine::initialize()`；界面可调项映射见上文“视觉参数”。
+- **新增缺陷类别**：在 `defectnames.h` 的归一表与统计列表中维护类名；在 `defectpostprocess.h` 中维护优先级。
+- **修改界面样式**：切图资源置于 `ui_res/` 并登记 `uiassets.qrc`；颜色/尺寸集中在 `theme.h` 与 `widgets.cpp`。
